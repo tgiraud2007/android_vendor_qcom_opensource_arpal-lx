@@ -7952,8 +7952,10 @@ int32_t ResourceManager::a2dpCaptureResumeFromDummy(pal_device_id_t dev_id)
     }
 
     // check all active streams associated with in_dummy device.
-    // Istore into stream vector for device switch.
+    // store into stream vector for device switch.
     for (sIter = activeStreams.begin(); sIter != activeStreams.end(); sIter++) {
+        if (increaseStreamUserCounter(*sIter) < 0)
+            continue;
         restoredStreams.push_back((*sIter));
         streamDevDisconnect.push_back({(*sIter), activeDattr.id });
         streamDevConnect.push_back({(*sIter), &a2dpDattr });
@@ -7961,15 +7963,27 @@ int32_t ResourceManager::a2dpCaptureResumeFromDummy(pal_device_id_t dev_id)
 
     // retry all orphan streams which failed to restore previously.
     for (sIter = orphanStreams.begin(); sIter != orphanStreams.end(); sIter++) {
+        if (increaseStreamUserCounter(*sIter) < 0)
+            continue;
         restoredStreams.push_back((*sIter));
         streamDevConnect.push_back({(*sIter), &a2dpDattr });
     }
     mActiveStreamMutex.unlock();
 
+    if (restoredStreams.empty()) {
+        PAL_DBG(LOG_TAG, "no valid active/orphan streams to restore");
+        goto exit;
+    }
+
     PAL_DBG(LOG_TAG, "restoring a2dp/ble streams");
     status = streamDevSwitch(streamDevDisconnect, streamDevConnect);
     if (status) {
         PAL_ERR(LOG_TAG, "streamDevSwitch failed %d", status);
+        mActiveStreamMutex.lock();
+        for (sIter = restoredStreams.begin(); sIter != restoredStreams.end(); sIter++) {
+            decreaseStreamUserCounter(*sIter);
+        }
+        mActiveStreamMutex.unlock();
         goto exit;
     }
 
@@ -7985,6 +7999,7 @@ int32_t ResourceManager::a2dpCaptureResumeFromDummy(pal_device_id_t dev_id)
             }
             (*sIter)->unlockStreamMutex();
         }
+        decreaseStreamUserCounter(*sIter);
     }
     mActiveStreamMutex.unlock();
 
